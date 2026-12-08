@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { signInWithRetry } from '@/lib/signInRetry'
 import { supabase } from '@/lib/supabaseClient'
 
 export type AuthStatus = 'loading' | 'signed-in' | 'signed-out'
@@ -16,13 +17,11 @@ export const useAuthStore = create<AuthState>(() => ({
   status: supabase ? 'loading' : 'signed-out',
   email: null,
   signIn: async ({ email, password }) => {
-    if (!supabase) {
+    const client = supabase
+    if (!client) {
       return
     }
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
-    if (error) {
-      throw new Error(error.message)
-    }
+    await signInWithRetry({ attempt: () => client.auth.signInWithPassword({ email, password }) })
   },
   signOut: async () => {
     // Clear local session data even when Supabase has no session left or its

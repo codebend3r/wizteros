@@ -28,6 +28,7 @@ export const LoginGate = ({ title, children }: LoginGateProps) => {
   const [draftEmail, setDraftEmail] = useState('')
   const [draftPassword, setDraftPassword] = useState('')
   const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
 
   const allowed = !!email && adminAllowedEmails().includes(email.toLowerCase())
   const blocked = enabled && status === 'signed-in' && !allowed
@@ -60,10 +61,13 @@ export const LoginGate = ({ title, children }: LoginGateProps) => {
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
+    setPending(true)
     try {
       await signIn({ email: draftEmail, password: draftPassword })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Sign-in failed')
+    } finally {
+      setPending(false)
     }
   }
 
@@ -98,8 +102,9 @@ export const LoginGate = ({ title, children }: LoginGateProps) => {
             {error}
           </p>
         )}
-        <button className={styles.button} type="submit">
-          Sign in
+        {/* Stays disabled through the retries, which can take a few seconds. */}
+        <button className={styles.button} type="submit" disabled={pending}>
+          {pending ? 'Signing in…' : 'Sign in'}
         </button>
       </form>
     </main>

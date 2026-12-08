@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from '@/test/vi'
 import { LoginGate } from '@/components/LoginGate/LoginGate'
@@ -79,4 +79,26 @@ test('signs out a non-allowlisted email and keeps children hidden', async () => 
   expect(screen.queryByText('secret content')).toBeNull()
   expect(await screen.findByRole('alert')).toHaveTextContent('This account is not allowed here')
   await waitFor(() => expect(signOut).toHaveBeenCalled())
+})
+
+test('disables the button while a sign-in is in flight', async () => {
+  const pending = Promise.withResolvers<void>()
+  useAuthStore.setState({
+    enabled: true,
+    status: 'signed-out',
+    signIn: vi.fn(() => pending.promise),
+  })
+  render(
+    <LoginGate title="Test gate">
+      <p>secret content</p>
+    </LoginGate>,
+  )
+
+  await userEvent.type(screen.getByLabelText('Email'), 'admin@example.com')
+  await userEvent.type(screen.getByLabelText('Password'), 'a-password')
+  await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+  expect(screen.getByRole('button', { name: 'Signing in…' })).toBeDisabled()
+  await act(async () => pending.resolve())
+  expect(await screen.findByRole('button', { name: 'Sign in' })).toBeEnabled()
 })
