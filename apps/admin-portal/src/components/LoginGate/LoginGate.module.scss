@@ -50,3 +50,7 @@
   font-weight: 600;
   cursor: pointer;
 }
+
+.button:disabled {
+  cursor: progress;
+}
