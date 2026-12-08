@@ -1,0 +1,44 @@
+name: 💓 Supabase keepalive
+
+# Free-plan Supabase pauses a project after a week of low activity, and the
+# portal's sign-in can sit idle that long. Twice a day this sends the password
+# grant the sign-in form sends, for an address no account has, and expects
+# "invalid_credentials" back. That answer takes the auth service and its
+# database, so it keeps the project active; anything else fails the run, and
+# GitHub emails about a failed scheduled run. Three tries a minute apart, so a
+# blip that clears on its own does not page anyone.
+on:
+  schedule:
+    - cron: '17 6,18 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    name: 🔐 Sign-in round trip
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - name: 🔐 Expect invalid_credentials from the password grant
+        run: |
+          : "${SUPABASE_URL:?set the SUPABASE_URL repository variable}"
+          : "${SUPABASE_PUBLISHABLE_KEY:?set the SUPABASE_PUBLISHABLE_KEY repository variable}"
+          for attempt in 1 2 3; do
+            body=$(curl -sS --max-time 20 -X POST \
+              -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+              -H 'Content-Type: application/json' \
+              -d '{"email":"keepalive@example.invalid","password":"not-a-password"}' \
+              "$SUPABASE_URL/auth/v1/token?grant_type=password" || true)
+            if grep -q '"error_code":"invalid_credentials"' <<<"$body"; then
+              echo "Supabase sign-in answered on attempt $attempt."
+              exit 0
+            fi
+            echo "::warning::Attempt $attempt got: ${body:0:300}"
+            if [ "$attempt" -lt 3 ]; then sleep 60; fi
+          done
+          echo "::error::Supabase sign-in is not answering. Check 'supabase projects list'; if the project is INACTIVE, restore it from the dashboard."
+          exit 1
