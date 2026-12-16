@@ -3,9 +3,8 @@
   align-content: start;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
-  max-width: var(--max-width-wide);
-  width: 100%;
-  margin-inline: auto;
+  // the whole window, edge to edge but for the padding: six hosts' worth of
+  // charts read better wide than centred in a capped column
   padding: var(--space-4) var(--space-3);
 
   // AdminLayout's body keeps a slim gutter on phones; adding our own on top
