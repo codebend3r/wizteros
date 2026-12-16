@@ -52,7 +52,16 @@ const host: FleetHost = {
   disk_total_bytes: 8_000_000_000_000,
   disk_available_bytes: 3_040_000_000_000,
   disk_mount: '/volume1',
-  containers: [{ name: 'sonarr', up: true, healthy: false, has_healthcheck: false }],
+  containers: [
+    {
+      name: 'sonarr',
+      up: true,
+      healthy: false,
+      has_healthcheck: false,
+      version: null,
+      up_to_date: null,
+    },
+  ],
   metrics_stale: false,
   stalest_family: 'disk',
   stalest_family_age_seconds: 12,

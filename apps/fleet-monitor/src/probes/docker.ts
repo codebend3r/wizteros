@@ -1,4 +1,5 @@
 import { isRecord as isObject } from '@wizteros/server-common'
+import { splitReference } from '@/imageReference.js'
 import type { Sample } from '@/probes/types.js'
 
 /** One container as GET /containers/json describes it. */
@@ -6,7 +7,42 @@ export type ContainerState = Readonly<{
   name: string
   running: boolean
   health: string
+  version: string | null
+  // the reference it was started from and the id of the image it runs, which
+  // together say whether that reference now points somewhere newer
+  image: string
+  image_id: string
 }>
+
+// The OCI annotation an image declares its own version in. A container's
+// labels carry its image's, so GET /containers/json already has it.
+const VERSION_LABEL = 'org.opencontainers.image.version'
+
+/**
+ * The short form of a version string: its first run of dotted numbers, cut to
+ * major.minor.patch, so `7.0.3.10918-ls329` reads `7.0.3`, `v3.5.2` reads
+ * `3.5.2` and `12.4ubu2604-ls61` reads `12.4`. Null when it holds no number,
+ * as a branch name like `master` does.
+ */
+const shortVersion = (raw: string): string | null => {
+  const run = /\d+(?:\.\d+)*/.exec(raw)?.[0] ?? ''
+  return run === '' ? null : run.split('.').slice(0, 3).join('.')
+}
+
+/**
+ * What version a container runs, short: the version its image declares, else
+ * the tag it was pulled by, else null. Most images here are pulled as
+ * `latest`, which names no version, so the label is the source that usually
+ * answers.
+ */
+const versionOf = ({ labels, image }: { labels: unknown; image: string }): string | null => {
+  const label: unknown = isObject(labels) ? labels[VERSION_LABEL] : undefined
+  const tag = splitReference(image)?.tag ?? null
+  return (
+    (typeof label === 'string' ? shortVersion(label) : null) ??
+    (tag === null || tag === 'latest' ? null : shortVersion(tag))
+  )
+}
 
 const health = (status: string): string => {
   if (status.includes('(healthy)')) {
@@ -38,11 +74,15 @@ export const parseContainers = (payload: readonly unknown[]): readonly Container
       return []
     }
     const status = entry.Status
+    const image = typeof entry.Image === 'string' ? entry.Image : ''
     return [
       {
         name,
         running: entry.State === 'running',
         health: health(typeof status === 'string' ? status : ''),
+        version: versionOf({ labels: entry.Labels, image }),
+        image,
+        image_id: typeof entry.ImageID === 'string' ? entry.ImageID : '',
       },
     ]
   })
@@ -90,6 +130,18 @@ export type ContainerView = Readonly<{
   up: boolean
   healthy: boolean
   has_healthcheck: boolean
+  version: string | null
+  up_to_date: boolean | null
+}>
+
+/**
+ * What a container runs, beside how it is doing: its short version, and
+ * whether its image is the newest one its tag points at (null when that could
+ * not be checked).
+ */
+export type ContainerRelease = Readonly<{
+  version: string | null
+  up_to_date: boolean | null
 }>
 
 // The three gauges `toSamples` writes per container, and the only place their
@@ -101,10 +153,18 @@ const FIELDS = ['up', 'healthy', 'has_healthcheck'] as const
 
 const PREFIX = 'container.'
 
-/** Rebuild the container list from one host's latest gauges, name-sorted. */
-export const fromSamples = (
-  metrics: Readonly<Record<string, number>>,
-): readonly ContainerView[] => {
+/**
+ * Rebuild the container list from one host's latest gauges, name-sorted.
+ * `versions` is by container name; a version is text, so it is stored beside
+ * the gauges rather than as one.
+ */
+export const fromSamples = ({
+  metrics,
+  versions = {},
+}: {
+  metrics: Readonly<Record<string, number>>
+  versions?: Readonly<Record<string, ContainerRelease>>
+}): readonly ContainerView[] => {
   const names = new Set(
     Object.keys(metrics).flatMap((metric) =>
       FIELDS.filter((field) => metric.startsWith(PREFIX) && metric.endsWith(`.${field}`)).map(
@@ -123,5 +183,7 @@ export const fromSamples = (
     up: metrics[`container.${name}.up`] === 1,
     healthy: metrics[`container.${name}.healthy`] === 1,
     has_healthcheck: metrics[`container.${name}.has_healthcheck`] === 1,
+    version: versions[name]?.version ?? null,
+    up_to_date: versions[name]?.up_to_date ?? null,
   }))
 }

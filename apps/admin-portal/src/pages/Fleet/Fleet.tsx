@@ -128,6 +128,9 @@ const FleetInner = () => {
     </div>
   )
 
+  // the page's strip and the full-screen one choose the same chart
+  const chartTabs = { tabs: CHART_TABS, active: chartKind, onSelect: setChartKind }
+
   return (
     <AdminLayout showHardRefresh={false}>
       <main className={styles.page}>
@@ -167,9 +170,7 @@ const FleetInner = () => {
           strip is what names the choice, and the panel is what changes. */}
         <Section id="fleet-charts" title="Charts">
           <ViewTabs
-            tabs={CHART_TABS}
-            active={chartKind}
-            onSelect={setChartKind}
+            {...chartTabs}
             label="Fleet charts"
             action={{
               label: 'Expand chart to full screen',
@@ -189,7 +190,12 @@ const FleetInner = () => {
                for reading a longer stretch in detail */
             tools={<RangePicker minutes={rangeMinutes} onChange={setRangeMinutes} />}
           >
-            {chartPanel}
+            {/* the same strip as on the page, so another metric is one press
+               away rather than a close, a switch and an expand; no expand
+               action here, since this is already the expanded view */}
+            <ViewTabs {...chartTabs} label="Fleet charts, full screen">
+              {chartPanel}
+            </ViewTabs>
           </FullscreenModal>
         )}
 

@@ -150,30 +150,25 @@ describe('config', () => {
   })
 
   it('gives every host that runs plex a plex url', () => {
-    /* Plex runs natively on the five Synology boxes (measured 2026-09-18), so an
+    /* Plex runs natively on four Synology boxes (measured 2026-09-18), so an
        empty url here would silently drop a server from every play-history view;
-       balerion is the media store and runs none */
-    expect(names(plexHosts())).toEqual(['caraxes', 'meleys', 'syrax', 'vermithor', 'vhagar'])
+       caraxes had it uninstalled (checked 2026-12-15), and balerion is the media
+       store and runs none */
+    expect(names(plexHosts())).toEqual(['meleys', 'syrax', 'vermithor', 'vhagar'])
   })
 
   it('keeps plex hosts in config order', () => {
-    expect(plexHosts().map(({ name }) => name)).toEqual([
-      'meleys',
-      'vermithor',
-      'caraxes',
-      'syrax',
-      'vhagar',
-    ])
+    expect(plexHosts().map(({ name }) => name)).toEqual(['meleys', 'vermithor', 'syrax', 'vhagar'])
   })
 
   it('addresses the two secure-only servers over https', () => {
     // vermithor and vhagar close a plain-http socket without a response
-    // (measured 2026-09-18); the other three answer on http
+    // (measured 2026-09-18); the other two answer on http
     const byName = Object.fromEntries(HOSTS.map(({ name, plex_url }) => [name, plex_url]))
     expect(byName).toEqual({
       meleys: 'http://192.0.2.2:32400',
       vermithor: 'https://192.0.2.3:32400',
-      caraxes: 'http://192.0.2.4:32400',
+      caraxes: '',
       syrax: 'http://192.0.2.5:32400',
       vhagar: 'https://192.0.2.6:32400',
       balerion: '',

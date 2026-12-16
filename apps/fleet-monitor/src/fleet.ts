@@ -10,6 +10,7 @@
 // already has, so answering for the whole fleet costs one.
 
 import { fleetHosts, type Host, hostConsole, SLOW_INTERVAL, VITALS_INTERVAL } from '@/config.js'
+import { versionsOf } from '@/containerVersions.js'
 import type { Connection } from '@/db.js'
 import { observedRun, uptimePercent } from '@/incidents.js'
 import { type ContainerView, fromSamples } from '@/probes/docker.js'
@@ -306,7 +307,7 @@ export const hostView = ({
     disk_total_bytes: metrics[DISK_TOTAL_METRIC] ?? null,
     disk_available_bytes: metrics[DISK_AVAILABLE_METRIC] ?? null,
     disk_mount: DISK_MOUNT,
-    containers: [...fromSamples(metrics)],
+    containers: [...fromSamples({ metrics, versions: versionsOf({ connection, target }) })],
     metrics,
     stalest_family: stalest === null ? null : stalest[0],
     stalest_family_age_seconds: stalestAge,

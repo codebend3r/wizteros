@@ -9,6 +9,7 @@ import {
   VITALS_INTERVAL,
   VITALS_TIMEOUT,
 } from '@/config.js'
+import * as containerVersions from '@/containerVersions.js'
 import { type Connection, session } from '@/db.js'
 import { type Prune, pruneInWorker } from '@/retention.js'
 import * as incidents from '@/incidents.js'
@@ -19,6 +20,7 @@ import * as script from '@/probes/script.js'
 import * as system from '@/probes/system.js'
 import type { Sample } from '@/probes/types.js'
 import { initDb } from '@/schema.js'
+import { runForever as runRegistryForever } from '@/registry.js'
 import * as store from '@/store.js'
 import { every, logRaised } from '@/tasks.js'
 import * as http from '@/transport/http.js'
@@ -35,7 +37,7 @@ export type RunSsh = typeof ssh.run
 /** One GET on the wire, for the same reason on the docker endpoint. */
 export type Send = http.Send
 
-/** One of the two loops `runAll` runs side by side. */
+/** One of the loops `runAll` runs side by side. */
 export type Loop = (options: Readonly<{ path: string; signal: AbortSignal }>) => Promise<void>
 
 // section name -> parser. Missing sections are skipped, never defaulted.
@@ -330,6 +332,7 @@ export const collectContainers = async ({
         at,
         samples: docker.toSamples(states),
       })
+      containerVersions.writeVersions({ connection, target: `host:${host.name}`, at, states })
       checks.forEach((check) => incidents.record({ connection, result: check, at }))
       // the container set is discovered, not declared: adding jellyfin to
       // meleys needs no config change here, and removing an app must not
@@ -483,24 +486,30 @@ export const runForever = async ({
 }
 
 /**
- * Both loops in one process: the vitals every 30 seconds, the play history
- * on its own clock. They share the file and nothing else, and SQLite's write
- * lock plus the session's busy timeout is what keeps a thousand-row inventory
- * page from failing a vitals tick outright.
+ * Every loop in one process: the vitals every 30 seconds, and the play history
+ * and the registry each on their own clock. They share the file and nothing
+ * else, and SQLite's write lock plus the session's busy timeout is what keeps a
+ * thousand-row inventory page from failing a vitals tick outright.
  *
- * Either loop failing rejects at once, as the Python gather raised; `signal`
- * stops both. `vitalsLoop` and `plexLoop` are parameters only for a test.
+ * Any loop failing rejects at once, as the Python gather raised; `signal`
+ * stops them all. The loops are parameters only for a test.
  */
 export const runAll = async ({
   path,
   signal = new AbortController().signal,
   vitalsLoop = runForever,
   plexLoop = runPlexForever,
+  registryLoop = runRegistryForever,
 }: {
   path: string
   signal?: AbortSignal
   vitalsLoop?: Loop
   plexLoop?: Loop
+  registryLoop?: Loop
 }): Promise<void> => {
-  await Promise.all([vitalsLoop({ path, signal }), plexLoop({ path, signal })])
+  await Promise.all([
+    vitalsLoop({ path, signal }),
+    plexLoop({ path, signal }),
+    registryLoop({ path, signal }),
+  ])
 }

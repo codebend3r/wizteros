@@ -9,6 +9,11 @@
 // STALE_AFTER_SECONDS the health route uses.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import {
+  initDb as initContainerVersions,
+  recordLatest,
+  writeVersions,
+} from '@/containerVersions.js'
 import type { Connection } from '@/db.js'
 import {
   METRIC_AGE_WINDOW_SECONDS,
@@ -48,7 +53,7 @@ describe('fleetView', () => {
   let db: Connection
 
   beforeEach(() => {
-    db = openTestConnection({ init: [initStore, initIncidents] })
+    db = openTestConnection({ init: [initStore, initIncidents, initContainerVersions] })
   })
 
   afterEach(() => {
@@ -494,8 +499,78 @@ describe('fleetView', () => {
     })
 
     expect(hostNamed('meleys').containers).toEqual([
-      { name: 'plex', up: true, healthy: true, has_healthcheck: true },
-      { name: 'radarr', up: false, healthy: false, has_healthcheck: false },
+      {
+        name: 'plex',
+        up: true,
+        healthy: true,
+        has_healthcheck: true,
+        version: null,
+        up_to_date: null,
+      },
+      {
+        name: 'radarr',
+        up: false,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
+    ])
+  })
+
+  it('serves the version of each container and whether its image is the newest', () => {
+    heartbeat({ when: NOW })
+    write({
+      target: 'host:meleys',
+      when: NOW,
+      samples: ['radarr', 'seerr', 'stripe-bridge'].flatMap((name) => [
+        gauge(`container.${name}.up`, 1),
+        gauge(`container.${name}.healthy`, 0),
+        gauge(`container.${name}.has_healthcheck`, 0),
+      ]),
+    })
+    const state = (name: string, image: string, version: string | null) => ({
+      name,
+      running: true,
+      health: 'none',
+      version,
+      image,
+      image_id: `sha256:${name}-running`,
+    })
+    writeVersions({
+      connection: db,
+      target: 'host:meleys',
+      at: NOW,
+      states: [
+        state('radarr', 'lscr.io/linuxserver/radarr:latest', '7.0.3'),
+        state('seerr', 'ghcr.io/seerr-team/seerr:latest', '3.5.2'),
+        state('stripe-bridge', 'wizteros-stripe-bridge', null),
+      ],
+    })
+    recordLatest({
+      connection: db,
+      image: 'lscr.io/linuxserver/radarr:latest',
+      latestId: 'sha256:radarr-newer',
+      at: NOW,
+    })
+    recordLatest({
+      connection: db,
+      image: 'ghcr.io/seerr-team/seerr:latest',
+      latestId: 'sha256:seerr-running',
+      at: NOW,
+    })
+    // a local build no registry knows: answered, but with nothing to compare
+    recordLatest({ connection: db, image: 'wizteros-stripe-bridge', latestId: null, at: NOW })
+
+    const releases = hostNamed('meleys').containers.map(({ name, version, up_to_date }) => ({
+      name,
+      version,
+      up_to_date,
+    }))
+    expect(releases).toEqual([
+      { name: 'radarr', version: '7.0.3', up_to_date: false },
+      { name: 'seerr', version: '3.5.2', up_to_date: true },
+      { name: 'stripe-bridge', version: null, up_to_date: null },
     ])
   })
 })

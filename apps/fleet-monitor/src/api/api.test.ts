@@ -702,8 +702,22 @@ describe('the fleet API', () => {
     const host = hostNamed(await fleet(), 'meleys')
 
     expect(host.containers).toEqual([
-      { name: 'plex', up: true, healthy: true, has_healthcheck: true },
-      { name: 'radarr', up: false, healthy: false, has_healthcheck: false },
+      {
+        name: 'plex',
+        up: true,
+        healthy: true,
+        has_healthcheck: true,
+        version: null,
+        up_to_date: null,
+      },
+      {
+        name: 'radarr',
+        up: false,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
     ])
   })
 

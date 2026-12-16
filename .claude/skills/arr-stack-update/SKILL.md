@@ -35,7 +35,8 @@ say "the sonarr container".
 
 **Meleys and Vhagar both also run `raven`** (`/volume1/docker/raven`), its own compose project and
 not part of the media stack. The script skips it through `OTHER_PROJECTS`; without that, the
-one-project check stops both hosts at discovery. Vhagar's docker sudo uses the stored keychain
+one-project check stops both hosts at discovery. Vermithor's `arr-runner` (`/volume1/docker/arr-runner`,
+a GitHub Actions runner) is skipped the same way, and for the same reason. Vhagar's docker sudo uses the stored keychain
 password, like Vermithor.
 
 **Jellyfin's bind mounts are CIFS remote folders** (`/volume1/Vhagar/{Caraxes,Meleys,Syrax,Vermithor}`).
@@ -60,7 +61,7 @@ Full inventory, ports, and volume layout: `docs/arr-stack.md`.
 | `--check`            | Pull images and report which are newer; leave containers running as-is |
 | `--services "a b"`   | Update only these compose services                                     |
 | `--include-stateful` | Also update wizarr and tautulli — snapshot them first                  |
-| `--prune`            | Delete the superseded images afterwards                                |
+| `--keep-images`      | Skip the cleanup that runs once a host verifies healthy                |
 | `--no-rollback`      | Leave a service that fails its health check on the new image           |
 | `--timeout <s>`      | Readiness wait per service, default 120                                |
 
@@ -86,7 +87,10 @@ you to update it.
    answers over HTTP within the timeout.
 8. **Rolls back** just the services that failed, by re-tagging the previous image ID and
    forcing a recreate. Healthy services are left on the new image.
-9. **Reports** the version each app logged on boot.
+9. **Cleans up** once every recreated service on the host answered (or nothing needed
+   recreating): stopped media-stack containers compose will never start again, and every
+   untagged image no container uses. Skipped on a host where anything failed.
+10. **Reports** the version each app logged on boot, and the space the cleanup reclaimed.
 
 ## Stateful Services
 
@@ -149,8 +153,18 @@ meleys their project directory would otherwise clobber the media project's.
   old binary back, but it may refuse a migrated `*.db`. If a rollback container also
   fails to start, restore that service's `config/` from a snapshot — the image alone is
   not enough.
-- **Superseded images are the rollback path.** They are kept unless `--prune` is passed.
-  Do not prune in the same breath as an update you have not yet confirmed is good.
+- **Superseded images are the rollback path only until the health check passes.** The
+  cleanup therefore runs after verification, and never on a host where a service failed,
+  so a bad update keeps its old image for the rollback and for inspection.
+- **The cleanup removes only what can never run again.** Untagged images no container
+  uses (a re-pull leaves the old `:latest` untagged, so nothing can start it by name;
+  `deploy-nas` captures its own rollback image inside its run, so it loses nothing), and
+  stopped containers of the media project whose service is gone from the compose file, or
+  that were one-off `compose run`s. Never widen it to `docker system prune` or
+  `container prune`: raven's idle blue/green slot is a stopped container by design, and
+  `container prune` would delete it.
+- **The first cleanup is the big one.** The 2026-12-15 run, the first with cleanup on,
+  reclaimed about 44 GB across the three hosts.
 - **SABnzbd survives a recreate mid-download.** Queue and incomplete data live in the
   bind-mounted config and downloads dirs, and it resumes. It is still worth checking the
   queue is moving afterwards if a large download was in flight.
@@ -159,7 +173,7 @@ meleys their project directory would otherwise clobber the media project's.
 
 Summarize per service: what moved (old image age → new), the version now running, and
 the health-check result. Call out explicitly anything that was **skipped** (stateful) or
-**rolled back**, and say that superseded images are still on disk unless pruned.
+**rolled back**, and the space the cleanup reclaimed (or that it was skipped, and why).
 
 If the user asked about only one host, do not silently update the other.
 
@@ -171,5 +185,7 @@ If the user asked about only one host, do not silently update the other.
 - Reaching for this skill to ship `stripe-bridge` → wrong skill, use `deploy-nas`.
 - A service fails its health check and the instinct is to rerun with `--no-rollback` to
   "get past it" → find out why first; read the container logs.
-- Pruning immediately after an update nobody has verified → the rollback path is gone.
+- Running `--keep-images`, or skipping cleanup, to "be safe" on a healthy host → nothing it
+  removes can run again; only a host with a failed service needs its old images.
+- Reaching for `docker system prune` or `container prune` → deletes raven's idle slot.
 - Hardcoding `/volume1/docker/westeroz` into anything new → discover it from the labels.

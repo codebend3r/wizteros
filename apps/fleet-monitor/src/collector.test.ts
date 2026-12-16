@@ -767,14 +767,23 @@ describe('runForever', () => {
 })
 
 describe('runAll', () => {
-  it('runs both loops on the one file and signal', async () => {
+  it('runs every loop on the one file and signal', async () => {
     const controller = new AbortController()
     const vitalsLoop = vi.fn<Loop>(async () => undefined)
     const plexLoop = vi.fn<Loop>(async () => undefined)
+    const registryLoop = vi.fn<Loop>(async () => undefined)
 
-    await runAll({ path: '/data/fleet.db', signal: controller.signal, vitalsLoop, plexLoop })
+    await runAll({
+      path: '/data/fleet.db',
+      signal: controller.signal,
+      vitalsLoop,
+      plexLoop,
+      registryLoop,
+    })
 
-    expect(vitalsLoop).toHaveBeenCalledWith({ path: '/data/fleet.db', signal: controller.signal })
-    expect(plexLoop).toHaveBeenCalledWith({ path: '/data/fleet.db', signal: controller.signal })
+    const options = { path: '/data/fleet.db', signal: controller.signal }
+    expect(vitalsLoop).toHaveBeenCalledWith(options)
+    expect(plexLoop).toHaveBeenCalledWith(options)
+    expect(registryLoop).toHaveBeenCalledWith(options)
   })
 })

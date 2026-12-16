@@ -27,7 +27,7 @@ const DAY = 86_400
 
 // config order, which is what every by-host list keeps: the portal binds a
 // colour per position, the same binding the fleet page uses
-const PLEX_HOSTS = ['meleys', 'vermithor', 'caraxes', 'syrax', 'vhagar']
+const PLEX_HOSTS = ['meleys', 'vermithor', 'syrax', 'vhagar']
 
 const item = ({
   ratingKey,
@@ -499,7 +499,7 @@ describe('the play history API', () => {
     expect(meleys.last_error).toBeNull()
     // a host no pass has reached yet is listed, unreachable and empty, rather
     // than left out: absence from the page would read as absence from the fleet
-    expect(body.servers[4]).toEqual({
+    expect(body.servers[3]).toEqual({
       host: 'vhagar',
       friendly_name: null,
       plex_url: 'https://192.0.2.6:32400',

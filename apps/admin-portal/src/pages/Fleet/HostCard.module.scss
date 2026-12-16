@@ -383,18 +383,32 @@
 
 .container {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'name version state';
   align-items: baseline;
   gap: var(--space-2);
   font-size: var(--font-size-sm);
 }
 
 .containerName {
+  grid-area: name;
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
 
+.containerVersion {
+  display: grid;
+  grid-auto-flow: column;
+  align-items: baseline;
+  gap: var(--space-0);
+  grid-area: version;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+}
+
 .containerState {
+  grid-area: state;
   color: var(--color-muted);
   font-size: var(--font-size-xs);
   text-align: right;
