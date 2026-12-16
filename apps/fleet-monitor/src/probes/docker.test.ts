@@ -59,6 +59,39 @@ describe('parseContainers', () => {
   })
 })
 
+describe('container versions', () => {
+  const versionOf = (overrides: Readonly<Record<string, unknown>>) =>
+    parseContainers([payload(overrides)])[0]?.version
+
+  it('shortens the version the image declares', () => {
+    // payloads measured on the fleet 2026-12-15
+    const label = (version: string) => ({
+      Labels: { 'org.opencontainers.image.version': version },
+    })
+    expect(versionOf(label('7.0.3.10918-ls329'))).toBe('7.0.3')
+    expect(versionOf(label('v3.5.2'))).toBe('3.5.2')
+    expect(versionOf(label('12.4ubu2604-ls61'))).toBe('12.4')
+    expect(versionOf(label('0.13.0-python3.13-alpine3.23'))).toBe('0.13.0')
+  })
+
+  it('falls back to a pinned image tag', () => {
+    expect(versionOf({ Image: 'nginx:1.28.0-alpine' })).toBe('1.28.0')
+    expect(versionOf({ Image: 'registry.local:5000/app:2.1' })).toBe('2.1')
+  })
+
+  it('names no version where the image says none', () => {
+    expect(versionOf({ Image: 'lscr.io/linuxserver/radarr:latest' })).toBeNull()
+    expect(versionOf({ Image: 'registry.local:5000/app' })).toBeNull()
+    expect(versionOf({ Image: 'sha256:5ab895b4ac17' })).toBeNull()
+    expect(
+      versionOf({
+        Image: 'ghcr.io/tautulli/tautulli:latest',
+        Labels: { 'org.opencontainers.image.version': 'master' },
+      }),
+    ).toBeNull()
+  })
+})
+
 describe('toSamples', () => {
   it('emits up and healthy gauges', () => {
     const states = parseContainers([
@@ -108,20 +141,41 @@ describe('fromSamples', () => {
     // so this is the pin that keeps them symmetric. The SPA used to re-derive
     // this with a regex of its own, a wire away from the names it was matching.
     const states: readonly ContainerState[] = [
-      { name: 'plex', running: true, health: 'healthy' },
-      { name: 'radarr', running: false, health: 'none' },
-      { name: 'sonarr', running: true, health: 'none' },
+      { name: 'plex', running: true, health: 'healthy', version: null, image: '', image_id: '' },
+      { name: 'radarr', running: false, health: 'none', version: null, image: '', image_id: '' },
+      { name: 'sonarr', running: true, health: 'none', version: null, image: '', image_id: '' },
     ]
 
-    expect(fromSamples(byMetric(states))).toEqual([
-      { name: 'plex', up: true, healthy: true, has_healthcheck: true },
-      { name: 'radarr', up: false, healthy: false, has_healthcheck: false },
-      { name: 'sonarr', up: true, healthy: false, has_healthcheck: false },
+    expect(fromSamples({ metrics: byMetric(states) })).toEqual([
+      {
+        name: 'plex',
+        up: true,
+        healthy: true,
+        has_healthcheck: true,
+        version: null,
+        up_to_date: null,
+      },
+      {
+        name: 'radarr',
+        up: false,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
+      {
+        name: 'sonarr',
+        up: true,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
     ] satisfies readonly ContainerView[])
   })
 
   it('ignores metrics that are not containers', () => {
-    expect(fromSamples({ 'load.1m': 0.4, 'mem.total_bytes': 1 })).toEqual([])
+    expect(fromSamples({ metrics: { 'load.1m': 0.4, 'mem.total_bytes': 1 } })).toEqual([])
   })
 
   it('names a container with dots in its name', () => {
@@ -131,8 +185,15 @@ describe('fromSamples', () => {
       'container.web.api.has_healthcheck': 0,
     }
 
-    expect(fromSamples(metrics)).toEqual([
-      { name: 'web.api', up: true, healthy: false, has_healthcheck: false },
+    expect(fromSamples({ metrics })).toEqual([
+      {
+        name: 'web.api',
+        up: true,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
     ] satisfies readonly ContainerView[])
   })
 })

@@ -9,6 +9,7 @@ import {
   VITALS_INTERVAL,
   VITALS_TIMEOUT,
 } from '@/config.js'
+import * as containerVersions from '@/containerVersions.js'
 import { type Connection, session } from '@/db.js'
 import { type Prune, pruneInWorker } from '@/retention.js'
 import * as incidents from '@/incidents.js'
@@ -19,6 +20,7 @@ import * as script from '@/probes/script.js'
 import * as system from '@/probes/system.js'
 import type { Sample } from '@/probes/types.js'
 import { initDb } from '@/schema.js'
+import { type LatestImage, latestImageId, noRegistry, registryCache } from '@/registry.js'
 import * as store from '@/store.js'
 import { every, logRaised } from '@/tasks.js'
 import * as http from '@/transport/http.js'
@@ -242,6 +244,23 @@ const containerCheck = ({
 }
 
 /**
+ * Whether a container runs the newest image its reference points at: its
+ * image id against the one the registry gives for that reference now. Null
+ * until the registry has answered, or when it cannot (a local build, an image
+ * id, a registry that refused).
+ */
+const upToDate = ({
+  state,
+  latest,
+}: {
+  state: docker.ContainerState
+  latest: LatestImage
+}): boolean | null => {
+  const newest = state.image_id === '' ? null : latest(state.image)
+  return typeof newest === 'string' ? newest === state.image_id : null
+}
+
+/**
  * Record the docker endpoint's failure and nothing else.
  *
  * This is the whole not-collected contract in one place. The endpoint was
@@ -291,12 +310,14 @@ export const collectContainers = async ({
   path,
   timeout = 8.0,
   send = http.send,
+  latest = noRegistry,
 }: {
   host: Host
   at: Date
   path: string
   timeout?: number
   send?: Send
+  latest?: LatestImage
 }): Promise<readonly incidents.CheckResult[]> => {
   if (!host.docker_url) {
     return []
@@ -330,6 +351,16 @@ export const collectContainers = async ({
         at,
         samples: docker.toSamples(states),
       })
+      containerVersions.writeVersions({
+        connection,
+        target: `host:${host.name}`,
+        at,
+        releases: states.map((state) => ({
+          name: state.name,
+          version: state.version,
+          up_to_date: upToDate({ state, latest }),
+        })),
+      })
       checks.forEach((check) => incidents.record({ connection, result: check, at }))
       // the container set is discovered, not declared: adding jellyfin to
       // meleys needs no config change here, and removing an app must not
@@ -357,16 +388,18 @@ export const tick = async ({
   path,
   run = ssh.run,
   send = http.send,
+  latest = noRegistry,
 }: {
   at: Date
   path: string
   run?: RunSsh
   send?: Send
+  latest?: LatestImage
 }): Promise<readonly incidents.CheckResult[]> => {
   const hostJobs = fleetHosts().map((host) => collectHost({ host, at, path, run }))
   const dockerJobs = fleetHosts()
     .filter((host) => !!host.docker_url)
-    .map((host) => collectContainers({ host, at, path, send }))
+    .map((host) => collectContainers({ host, at, path, send, latest }))
   const outcomes = await Promise.allSettled([...hostJobs, ...dockerJobs])
   const completed = logRaised({ label: 'tick', outcomes })
 
@@ -425,6 +458,7 @@ const round = async ({
   run,
   send,
   prune,
+  latest,
 }: {
   index: number
   path: string
@@ -432,9 +466,10 @@ const round = async ({
   run: RunSsh
   send: Send
   prune: Prune
+  latest: LatestImage
 }): Promise<void> => {
   const now = new Date()
-  await unlessAborted({ work: tick({ at: now, path, run, send }), signal })
+  await unlessAborted({ work: tick({ at: now, path, run, send, latest }), signal })
   if (!isSlowRound(index)) {
     return
   }
@@ -475,10 +510,11 @@ export const runForever = async ({
   prune?: Prune
 }): Promise<void> => {
   initDb(path)
+  const latest = registryCache({ lookup: (ref) => latestImageId({ ref, get: send, signal }) })
   await every({
     seconds: VITALS_INTERVAL,
     signal,
-    round: (index) => round({ index, path, signal, run, send, prune }),
+    round: (index) => round({ index, path, signal, run, send, prune, latest }),
   })
 }
 

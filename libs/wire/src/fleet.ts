@@ -22,12 +22,16 @@ export const hostStatusSchema = z.enum(['ok', 'warn', 'unknown'])
 
 /** One container. `healthy` is meaningless unless `has_healthcheck` is true:
     most containers on this fleet declare no healthcheck, which is neither a
-    pass nor a failure. */
+    pass nor a failure. `version` is short (major.minor.patch), and null when
+    the image names none. `up_to_date` says whether the container runs the
+    newest image its tag points at, null when that could not be checked. */
 export const fleetContainerSchema = z.object({
   name: z.string(),
   up: z.boolean(),
   healthy: z.boolean(),
   has_healthcheck: z.boolean(),
+  version: z.string().nullable(),
+  up_to_date: z.boolean().nullable(),
 })
 
 /**

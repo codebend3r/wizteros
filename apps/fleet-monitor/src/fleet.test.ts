@@ -9,6 +9,7 @@
 // STALE_AFTER_SECONDS the health route uses.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { initDb as initContainerVersions, writeVersions } from '@/containerVersions.js'
 import type { Connection } from '@/db.js'
 import {
   METRIC_AGE_WINDOW_SECONDS,
@@ -48,7 +49,7 @@ describe('fleetView', () => {
   let db: Connection
 
   beforeEach(() => {
-    db = openTestConnection({ init: [initStore, initIncidents] })
+    db = openTestConnection({ init: [initStore, initIncidents, initContainerVersions] })
   })
 
   afterEach(() => {
@@ -494,8 +495,52 @@ describe('fleetView', () => {
     })
 
     expect(hostNamed('meleys').containers).toEqual([
-      { name: 'plex', up: true, healthy: true, has_healthcheck: true },
-      { name: 'radarr', up: false, healthy: false, has_healthcheck: false },
+      {
+        name: 'plex',
+        up: true,
+        healthy: true,
+        has_healthcheck: true,
+        version: null,
+        up_to_date: null,
+      },
+      {
+        name: 'radarr',
+        up: false,
+        healthy: false,
+        has_healthcheck: false,
+        version: null,
+        up_to_date: null,
+      },
+    ])
+  })
+
+  it('serves the version each container last reported', () => {
+    heartbeat({ when: NOW })
+    write({
+      target: 'host:meleys',
+      when: NOW,
+      samples: [
+        gauge('container.radarr.up', 1),
+        gauge('container.radarr.healthy', 0),
+        gauge('container.radarr.has_healthcheck', 0),
+      ],
+    })
+    writeVersions({
+      connection: db,
+      target: 'host:meleys',
+      at: NOW,
+      releases: [{ name: 'radarr', version: '7.0.3', up_to_date: false }],
+    })
+
+    expect(hostNamed('meleys').containers).toEqual([
+      {
+        name: 'radarr',
+        up: true,
+        healthy: false,
+        has_healthcheck: false,
+        version: '7.0.3',
+        up_to_date: false,
+      },
     ])
   })
 })

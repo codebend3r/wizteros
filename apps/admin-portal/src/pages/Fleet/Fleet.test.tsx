@@ -33,7 +33,16 @@ const card: FleetHost = {
   disk_total_bytes: 104_258_640_805_888,
   disk_available_bytes: 1_099_511_627_776,
   disk_mount: '/volume1',
-  containers: [{ name: 'sonarr', up: true, healthy: true, has_healthcheck: true }],
+  containers: [
+    {
+      name: 'sonarr',
+      up: true,
+      healthy: true,
+      has_healthcheck: true,
+      version: null,
+      up_to_date: null,
+    },
+  ],
   metrics_stale: false,
   stalest_family: 'disk',
   stalest_family_age_seconds: 12,
@@ -56,7 +65,16 @@ const host: FleetHost = {
   disk_total_bytes: 104_258_640_805_888,
   disk_available_bytes: 39_618_283_506_237,
   disk_mount: '/volume1',
-  containers: [{ name: 'sonarr', up: true, healthy: true, has_healthcheck: true }],
+  containers: [
+    {
+      name: 'sonarr',
+      up: true,
+      healthy: true,
+      has_healthcheck: true,
+      version: null,
+      up_to_date: null,
+    },
+  ],
   metrics_stale: false,
   stalest_family: 'disk',
   stalest_family_age_seconds: 12,
@@ -435,8 +453,22 @@ test('HostCard lists containers with their state in text', () => {
       host={{
         ...card,
         containers: [
-          { name: 'sonarr', up: true, healthy: true, has_healthcheck: true },
-          { name: 'radarr', up: false, healthy: false, has_healthcheck: false },
+          {
+            name: 'sonarr',
+            up: true,
+            healthy: true,
+            has_healthcheck: true,
+            version: null,
+            up_to_date: null,
+          },
+          {
+            name: 'radarr',
+            up: false,
+            healthy: false,
+            has_healthcheck: false,
+            version: null,
+            up_to_date: null,
+          },
         ],
       }}
     />,
@@ -454,7 +486,16 @@ test('HostCard claims no health for a container that declares no healthcheck', (
     <HostCard
       host={{
         ...card,
-        containers: [{ name: 'sabnzbd', up: true, healthy: false, has_healthcheck: false }],
+        containers: [
+          {
+            name: 'sabnzbd',
+            up: true,
+            healthy: false,
+            has_healthcheck: false,
+            version: null,
+            up_to_date: null,
+          },
+        ],
       }}
     />,
   )
@@ -468,12 +509,62 @@ test('HostCard names a failing healthcheck as unhealthy', () => {
     <HostCard
       host={{
         ...card,
-        containers: [{ name: 'plex', up: true, healthy: false, has_healthcheck: true }],
+        containers: [
+          {
+            name: 'plex',
+            up: true,
+            healthy: false,
+            has_healthcheck: true,
+            version: null,
+            up_to_date: null,
+          },
+        ],
       }}
     />,
   )
 
   expect(screen.getByText('Up, unhealthy')).toBeInTheDocument()
+})
+
+test('HostCard marks each container current, behind or unchecked', () => {
+  render(
+    <HostCard
+      host={{
+        ...card,
+        containers: [
+          {
+            name: 'seerr',
+            up: true,
+            healthy: false,
+            has_healthcheck: false,
+            version: '3.5.2',
+            up_to_date: true,
+          },
+          {
+            name: 'radarr',
+            up: true,
+            healthy: false,
+            has_healthcheck: false,
+            version: '7.0.3',
+            up_to_date: false,
+          },
+          {
+            name: 'stripe-bridge',
+            up: true,
+            healthy: false,
+            has_healthcheck: false,
+            version: null,
+            up_to_date: null,
+          },
+        ],
+      }}
+    />,
+  )
+
+  expect(screen.getByText('3.5.2')).toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'up to date' })).toHaveTextContent('✅')
+  expect(screen.getByRole('img', { name: 'update available' })).toHaveTextContent('❌')
+  expect(screen.getAllByRole('img', { name: /up to date|update available/ })).toHaveLength(2)
 })
 
 test('HostCard reads absent container data as not collected, never as no containers', () => {

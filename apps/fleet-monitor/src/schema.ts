@@ -1,3 +1,4 @@
+import * as containerVersions from '@/containerVersions.js'
 import { session } from '@/db.js'
 import * as incidents from '@/incidents.js'
 import * as plays from '@/plays/index.js'
@@ -20,6 +21,7 @@ export const initDb = (path: string): void => {
     path,
     work: (connection) => {
       store.initDb(connection)
+      containerVersions.initDb(connection)
       incidents.initDb(connection)
       plays.initDb(connection)
     },

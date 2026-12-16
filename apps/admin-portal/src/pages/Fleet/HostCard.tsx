@@ -73,6 +73,35 @@ const containerLabel = (container: FleetContainer): string => {
   return container.healthy ? 'Up, healthy' : 'Up, unhealthy'
 }
 
+/** Whether a container runs the newest image its tag points at, as an
+    emoji with a spoken name. Nothing when that could not be checked. */
+const FRESHNESS = {
+  current: { emoji: '✅', label: 'up to date' },
+  behind: { emoji: '❌', label: 'update available' },
+} as const
+
+/** A container's short version and its freshness mark, either of which may be unknown. */
+const ContainerRelease = ({ container }: { container: FleetContainer }) => {
+  const { version, up_to_date: upToDate } = container
+  if (version === null && upToDate === null) return null
+  const freshness = upToDate === null ? null : FRESHNESS[upToDate ? 'current' : 'behind']
+  return (
+    <span className={styles.containerVersion}>
+      {version !== null && (
+        <>
+          <span className={styles.srOnly}>version </span>
+          {version}
+        </>
+      )}
+      {freshness !== null && (
+        <span role="img" aria-label={freshness.label} title={freshness.label}>
+          {freshness.emoji}
+        </span>
+      )}
+    </span>
+  )
+}
+
 /** What the collapsed roster says about itself.
  *
  * An absent roster is not an empty one: a Docker endpoint that is not
@@ -382,6 +411,7 @@ export const HostCard = ({ host, className }: HostCardProps) => {
                   {host.containers.map((container) => (
                     <li key={container.name} className={styles.container}>
                       <span className={styles.containerName}>{container.name}</span>
+                      <ContainerRelease container={container} />
                       <span className={styles.containerState}>{containerLabel(container)}</span>
                     </li>
                   ))}
