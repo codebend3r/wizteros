@@ -29,14 +29,15 @@ STATEFUL="wizarr tautulli"
 # on the project label so a container added to one needs no edit here.
 # stripe-bridge (bridge, fleet monitor and collector, on Meleys) is built from this
 # repo, so compose pull has nothing to fetch and deploy-nas owns it; raven (Meleys
-# and Vhagar) is a separate app. Either one left in trips the one-project check.
-OTHER_PROJECTS="stripe-bridge raven"
+# and Vhagar) is a separate app; arr-runner (Vermithor) is a GitHub Actions runner.
+# Any one left in trips the one-project check.
+OTHER_PROJECTS="stripe-bridge raven arr-runner"
 
 # A service is "up" if it answers at all — some *arr UIs 200, some redirect to a
 # login, some 401. Only a connection failure or a 5xx means broken.
 OK_CODES="200 201 204 301 302 303 307 308 400 401 403"
 
-CHECK_ONLY=0; INCLUDE_STATEFUL=0; PRUNE=0; ROLLBACK=1; READY_TIMEOUT=120
+CHECK_ONLY=0; INCLUDE_STATEFUL=0; PRUNE=1; ROLLBACK=1; READY_TIMEOUT=120
 HOSTS=""; ONLY_SERVICES=""
 
 usage() {
@@ -48,7 +49,7 @@ usage: update-arr-stack.sh <host|all> [flags]
   --check                 Pull images and report what is newer; do not recreate
   --services "a b"        Update only these compose services
   --include-stateful      Also update wizarr and tautulli (snapshot them first)
-  --prune                 Remove the superseded images afterwards
+  --keep-images           Skip the cleanup that runs once a host verifies healthy
   --no-rollback           Leave a failing service on the new image
   --timeout <seconds>     Readiness wait per service (default 120)
 EOF
@@ -82,7 +83,8 @@ while [ $# -gt 0 ]; do
     --check)            CHECK_ONLY=1 ;;
     --services)         shift; ONLY_SERVICES="${1:-}" ;;
     --include-stateful) INCLUDE_STATEFUL=1 ;;
-    --prune)            PRUNE=1 ;;
+    --keep-images)      PRUNE=0 ;;
+    --prune)            PRUNE=1 ;;  # the default now; kept so older invocations still parse
     --no-rollback)      ROLLBACK=0 ;;
     --timeout)          shift; READY_TIMEOUT="${1:-120}" ;;
     -h|--help)          usage; exit 0 ;;
@@ -152,6 +154,45 @@ EXIT_CODE=0
 note() { SUMMARY="${SUMMARY}$*
 "; }
 
+# ─── cleanup ──────────────────────────────────────────────────────────────────
+# What can never run again, and nothing else. Untagged images no container uses:
+# a re-pull leaves the superseded :latest untagged, and nothing can start it by
+# name, which is also why deploy-nas (whose rollback image is captured inside
+# its own run) loses nothing here. And stopped containers of the media project
+# that compose will never start again: a service gone from the compose file, or
+# a finished one-off `compose run`. Stopped containers of other projects stay,
+# because raven's idle blue/green slot is stopped by design and starts again.
+cleanup_host() {
+  host="$1"; project="$2"; workdir="$3"
+  step "Cleaning up what will never run again"
+
+  defined="$(run_remote "$host" "cd '$workdir' && $DOCKER compose config --services" 2>/dev/null)" \
+    || { say "  · could not read the compose file; containers left as they are"; defined=""; }
+  stale=""
+  if [ -n "$defined" ]; then
+    stopped="$(docker_on "$host" "ps -a --filter 'label=com.docker.compose.project=$project' --filter status=exited --filter status=created --filter status=dead --format '{{.Names}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.oneoff\"}}'")"
+    while IFS='|' read -r name svc oneoff; do
+      [ -n "${name:-}" ] || continue
+      # shellcheck disable=SC2086
+      if [ "${oneoff:-}" = "True" ] || ! in_list "${svc:-}" $defined; then
+        stale="$stale $name"
+      fi
+    done <<<"$stopped"
+  fi
+  if [ -n "$stale" ]; then
+    say "  · removing stopped containers:$stale"
+    docker_on "$host" "rm$stale" 2>&1 | sed 's/^/    /' || true
+  else
+    say "  · no stopped containers to remove"
+  fi
+
+  pruned="$(docker_on "$host" "image prune -f" 2>&1 || true)"
+  reclaimed="$(printf '%s\n' "$pruned" | sed -n 's/^Total reclaimed space: //p')"
+  say "  · removed unused images, ${reclaimed:-0B} reclaimed"
+  containers="$(printf '%s' "$stale" | wc -w | tr -d ' ')"
+  note "$host: cleanup removed $containers stopped containers and ${reclaimed:-0B} of images"
+}
+
 # ─── per host ─────────────────────────────────────────────────────────────────
 update_host() {
   host="$1"
@@ -174,7 +215,7 @@ update_host() {
   # filter drops those containers at the source; '|' keeps the rest aligned anyway.
   inventory="$(docker_on "$host" "ps -a --filter 'label=com.docker.compose.service' --format '{{.Names}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.project.working_dir\"}}|{{.Image}}|{{.Ports}}'")"
 
-  names=(); services=(); images=(); ports=(); workdir=""
+  names=(); services=(); images=(); ports=(); workdir=""; media_project=""; host_failed=0
   while IFS='|' read -r name svc project dir image portspec; do
     [ -n "${svc:-}" ] && [ -n "${dir:-}" ] || continue
     if in_list "${project:-}" $OTHER_PROJECTS; then
@@ -193,6 +234,7 @@ update_host() {
       die "$host: selected services span two compose projects ($workdir and $dir). Narrow with --services, or add the other project to OTHER_PROJECTS."
     fi
     workdir="$dir"
+    media_project="$project"
     port="$(printf '%s' "${portspec:-}" | sed -n 's/.*0\.0\.0\.0:\([0-9]*\)->.*/\1/p' | head -1)"
     names[${#names[@]}]="$name"
     services[${#services[@]}]="$svc"
@@ -261,6 +303,9 @@ update_host() {
     say ""
     say "✓ $host: every service is already on the latest image. Nothing recreated."
     note "$host: already current (${#services[@]} services)"
+    if [ "$PRUNE" = 1 ] && [ "$CHECK_ONLY" = 0 ]; then
+      cleanup_host "$host" "$media_project" "$workdir"
+    fi
     return 0
   fi
 
@@ -309,7 +354,7 @@ update_host() {
       say "    ${version:-version not reported in logs}"
       note "$host/$s: updated${version:+ ($version)}"
     else
-      EXIT_CODE=1
+      EXIT_CODE=1; host_failed=1
       old="${old_ids[$i]:-NONE}"
       if [ "$ROLLBACK" != 1 ] || [ "$old" = "NONE" ]; then
         say "    ✗ not rolled back. Logs: ssh $(ssh_target "$host") 'sudo $DOCKER_BIN logs --tail 80 $n'"
@@ -324,12 +369,16 @@ update_host() {
     i=$((i + 1))
   done
 
-  if [ "$PRUNE" = 1 ]; then
-    step "Pruning superseded images"
-    docker_on "$host" "image prune -f" 2>&1 | sed 's/^/  /' || true
+  # Only once every recreated service answered: until then the superseded images
+  # are the rollback path, and a failure is worth inspecting with them in place.
+  if [ "$host_failed" = 1 ]; then
+    say ""
+    say "  A service failed on $host, so nothing was cleaned up; the old images stay for inspection."
+  elif [ "$PRUNE" = 1 ]; then
+    cleanup_host "$host" "$media_project" "$workdir"
   else
     say ""
-    say "  Superseded images are kept as the rollback path. Reclaim with --prune."
+    say "  Superseded images kept (--keep-images)."
   fi
 
   say ""

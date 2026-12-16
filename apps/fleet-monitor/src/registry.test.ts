@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest'
-import { type ImageRef, latestImageId, parseReference, registryCache } from '@/registry.js'
+import { afterEach, describe, expect, it } from 'vitest'
+import { session } from '@/db.js'
+import { type ImageRef, latestImageId, parseReference, runRound } from '@/registry.js'
+import * as containerVersions from '@/containerVersions.js'
+import { initDb } from '@/schema.js'
+import { removeTempDirs, tempDbPath } from '@/test/support.js'
 import type { Send } from '@/transport/http.js'
 
 describe('parseReference', () => {
@@ -81,73 +85,97 @@ describe('latestImageId', () => {
   })
 })
 
-describe('registryCache', () => {
-  it('answers from memory once the lookup lands, and looks up once', async () => {
-    const asked: ImageRef[] = []
-    const latest = registryCache({
-      lookup: async (ref) => {
-        asked.push(ref)
-        return 'sha256:config'
-      },
+describe('runRound', () => {
+  afterEach(() => removeTempDirs())
+
+  const NOW = new Date(Date.UTC(2026, 11, 15, 20, 0, 0))
+
+  /** A fleet file holding one meleys container per image, each running `sha256:running`. */
+  const fleetWith = (images: readonly string[]): string => {
+    const path = tempDbPath()
+    initDb(path)
+    session({
+      path,
+      work: (connection) =>
+        containerVersions.writeVersions({
+          connection,
+          target: 'host:meleys',
+          at: NOW,
+          states: images.map((image, index) => ({
+            name: `app${index}`,
+            running: true,
+            health: 'none',
+            version: null,
+            image,
+            image_id: 'sha256:running',
+          })),
+        }),
+    })
+    return path
+  }
+
+  const freshness = (path: string) =>
+    session({
+      path,
+      mode: 'read',
+      work: (connection) =>
+        Object.values(containerVersions.versionsOf({ connection, target: 'host:meleys' })).map(
+          ({ up_to_date }) => up_to_date,
+        ),
     })
 
-    expect(latest('lscr.io/linuxserver/radarr:latest')).toBeUndefined()
-    expect(latest('lscr.io/linuxserver/radarr:latest')).toBeUndefined()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    expect(latest('lscr.io/linuxserver/radarr:latest')).toBe('sha256:config')
-    expect(asked).toEqual([RADARR])
-  })
-
-  it('asks again once the answer has expired', async () => {
-    let clock = 0
-    let asked = 0
-    const latest = registryCache({
-      lookup: async () => {
-        asked += 1
-        return 'sha256:config'
-      },
-      now: () => clock,
+  it('records what each reference points at, so containers read as current or behind', async () => {
+    const path = fleetWith(['lscr.io/linuxserver/radarr:latest'])
+    const get = fakeRegistry({
+      [TOKEN_URL]: { token: 'tok' },
+      [`${MANIFESTS}/latest`]: { config: { digest: 'sha256:newer' } },
     })
 
-    latest('lscr.io/linuxserver/radarr:latest')
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    clock += 7 * 60 * 60 * 1000
-    latest('lscr.io/linuxserver/radarr:latest')
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(freshness(path)).toEqual([null])
+    await runRound({ path, now: NOW, get })
 
-    expect(asked).toBe(2)
+    expect(freshness(path)).toEqual([false])
   })
 
-  it('asks one registry question at a time', async () => {
+  it('asks one registry question at a time, and once per reference', async () => {
+    const path = fleetWith([
+      'lscr.io/linuxserver/radarr:latest',
+      'lscr.io/linuxserver/sonarr:latest',
+      'lscr.io/linuxserver/radarr:latest',
+    ])
     let inFlight = 0
     let most = 0
-    const latest = registryCache({
-      lookup: async () => {
-        inFlight += 1
-        most = Math.max(most, inFlight)
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        inFlight -= 1
-        return 'sha256:config'
-      },
-    })
+    const asked: string[] = []
+    const get: Send = async ({ url }) => {
+      inFlight += 1
+      most = Math.max(most, inFlight)
+      asked.push(url)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      inFlight -= 1
+      return { status: 404, body: '{}' }
+    }
 
-    latest('lscr.io/linuxserver/radarr:latest')
-    latest('lscr.io/linuxserver/sonarr:latest')
-    latest('ghcr.io/seerr-team/seerr:latest')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await runRound({ path, now: NOW, get })
 
     expect(most).toBe(1)
-    expect(latest('ghcr.io/seerr-team/seerr:latest')).toBe('sha256:config')
+    // one token request per distinct reference; the 404 ends each lookup there
+    expect(asked.filter((url) => url.includes('/token'))).toHaveLength(2)
   })
 
-  it('answers null without asking for a reference it cannot check', () => {
-    const latest = registryCache({
-      lookup: async () => {
-        throw new Error('must not be asked')
-      },
-    })
+  it('leaves a fresh answer alone until it expires', async () => {
+    const path = fleetWith(['lscr.io/linuxserver/radarr:latest'])
+    let asked = 0
+    const get: Send = async () => {
+      asked += 1
+      return { status: 404, body: '{}' }
+    }
 
-    expect(latest('sha256:5ab895b4ac17')).toBeNull()
+    await runRound({ path, now: NOW, get })
+    await runRound({ path, now: new Date(NOW.getTime() + 60_000), get })
+    expect(asked).toBe(1)
+
+    // an unknown answer stands fifteen minutes
+    await runRound({ path, now: new Date(NOW.getTime() + 16 * 60_000), get })
+    expect(asked).toBe(2)
   })
 })

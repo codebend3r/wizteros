@@ -1,8 +1,10 @@
-import { Logger } from '@nestjs/common'
 import { isRecord } from '@wizteros/server-common'
+import * as containerVersions from '@/containerVersions.js'
+import { session } from '@/db.js'
+import { splitReference } from '@/imageReference.js'
+import { initDb } from '@/schema.js'
+import { every } from '@/tasks.js'
 import * as http from '@/transport/http.js'
-
-const log = new Logger('fleet.registry')
 
 /** Where an image reference is pulled from, and by which tag. */
 export type ImageRef = Readonly<{
@@ -21,11 +23,6 @@ const REGISTRY_ALIASES: Readonly<Record<string, ImageRef['registry']>> = {
   'index.docker.io': 'docker.io',
 }
 
-// A first segment names a registry only when it looks like a host, which is
-// how Docker itself tells `ghcr.io/app` from a Docker Hub user's `user/app`.
-const isRegistryHost = (segment: string): boolean =>
-  segment.includes('.') || segment.includes(':') || segment === 'localhost'
-
 /**
  * Where an image reference points, or null when there is no newer image to
  * ask about: an image id, a digest pin, or a registry other than the two
@@ -33,26 +30,20 @@ const isRegistryHost = (segment: string): boolean =>
  * and is answered there with a refusal, which reads as unknown too.
  */
 export const parseReference = (image: string): ImageRef | null => {
-  if (image.startsWith('sha256:') || image.includes('@')) {
+  const reference = splitReference(image)
+  if (reference === null || reference.pinned) {
     return null
   }
-  const segments = image.split('/')
-  const first = segments[0] ?? ''
-  const hosted = segments.length > 1 && isRegistryHost(first)
-  const registry = hosted ? REGISTRY_ALIASES[first] : 'docker.io'
+  const registry = reference.host === null ? 'docker.io' : REGISTRY_ALIASES[reference.host]
   if (registry === undefined) {
     return null
   }
-  const path = (hosted ? segments.slice(1) : segments).join('/')
-  const colon = path.lastIndexOf(':')
-  const name = colon === -1 ? path : path.slice(0, colon)
-  const tag = colon === -1 ? 'latest' : path.slice(colon + 1)
-  if (name === '' || tag === '') {
-    return null
-  }
   // Docker Hub's official images live under library/
-  const repository = registry === 'docker.io' && !name.includes('/') ? `library/${name}` : name
-  return { registry, repository, tag }
+  const repository =
+    registry === 'docker.io' && !reference.path.includes('/')
+      ? `library/${reference.path}`
+      : reference.path
+  return { registry, repository, tag: reference.tag ?? 'latest' }
 }
 
 const API: Readonly<Record<ImageRef['registry'], string>> = {
@@ -137,64 +128,63 @@ export const latestImageId = async ({
   return textAt({ value: config, key: 'digest' })
 }
 
-/* How long one answer stands: a known image id for six hours, since images
-   are not republished by the minute, and a failed lookup for fifteen minutes,
-   so a registry blip is retried soon while a local build that no registry
-   knows is not asked about every tick. */
-const KNOWN_FOR_MS = 6 * 60 * 60 * 1000
-const UNKNOWN_FOR_MS = 15 * 60 * 1000
+// How often the loop looks for references whose answer is missing or
+// expired. How long an answer stands is containerVersions' to say.
+export const REGISTRY_INTERVAL = 5 * 60
 
 /**
- * The newest image id for a reference: a string when known, null when the
- * registry could not say, undefined when nobody has asked yet.
+ * Ask the registry about every reference that is due, one question at a time:
+ * the first round asks about every image at once, and a registry throttles that
+ * burst (measured 2026-12-15: every ghcr.io lookup of a parallel first round
+ * came back empty). Each answer lands in its own session, so a round cut short
+ * keeps what it already learned.
  */
-export type LatestImage = (image: string) => string | null | undefined
-
-/** The answer when no registry is asked, which is every test that does not care. */
-export const noRegistry: LatestImage = () => undefined
-
-type Entry = Readonly<{ id: string | null; until: number }>
-
-/**
- * A `LatestImage` that answers from memory and refreshes in the background.
- *
- * A vitals tick never waits on a registry: a missing or expired entry queues
- * one lookup and the tick reads whatever is there now, so the first answers
- * land a few ticks after boot. Lookups run one at a time, because the first
- * tick asks about every image at once and a registry throttles that burst
- * (measured 2026-12-15: every ghcr.io lookup of the first tick came back
- * empty). `lookup` and `now` are parameters for a test.
- */
-export const registryCache = ({
-  lookup,
-  now = Date.now,
+export const runRound = async ({
+  path,
+  now,
+  get = http.send,
+  signal = null,
 }: {
-  lookup: (ref: ImageRef) => Promise<string | null>
-  now?: () => number
-}): LatestImage => {
-  const entries = new Map<string, Entry>()
-  const pending = new Set<string>()
-  // the lookup queue: each one starts when the one before it has settled
-  let queue: Promise<void> = Promise.resolve()
-  const ask = async ({ image, ref }: { image: string; ref: ImageRef }): Promise<void> => {
-    const id = await lookup(ref).catch((error: unknown) => {
-      log.warn(`registry lookup for ${image} failed: ${String(error)}`)
-      return null
-    })
-    entries.set(image, { id, until: now() + (id === null ? UNKNOWN_FOR_MS : KNOWN_FOR_MS) })
-    pending.delete(image)
-  }
-  return (image) => {
+  path: string
+  now: Date
+  get?: http.Send
+  signal?: AbortSignal | null
+}): Promise<void> => {
+  const due = session({
+    path,
+    mode: 'read',
+    work: (connection) => containerVersions.dueImages({ connection, now }),
+  })
+  await due.reduce(async (previous: Promise<void>, image) => {
+    await previous
     const ref = parseReference(image)
-    if (ref === null) {
-      return null
-    }
-    const entry = entries.get(image)
-    if ((entry === undefined || entry.until <= now()) && !pending.has(image)) {
-      // not awaited: the tick reads what is known now, and `ask` never rejects
-      pending.add(image)
-      queue = queue.then(() => ask({ image, ref }))
-    }
-    return entry?.id
-  }
+    const latestId = ref === null ? null : await latestImageId({ ref, get, signal })
+    session({
+      path,
+      work: (connection) =>
+        containerVersions.recordLatest({ connection, image, latestId, at: now }),
+    })
+  }, Promise.resolve())
+}
+
+/**
+ * A round every REGISTRY_INTERVAL until `signal` aborts. A vitals tick never
+ * waits on a registry: the collector records which image each container runs,
+ * and this loop records what each reference points at now, on its own clock.
+ */
+export const runForever = async ({
+  path,
+  signal = new AbortController().signal,
+  get = http.send,
+}: {
+  path: string
+  signal?: AbortSignal
+  get?: http.Send
+}): Promise<void> => {
+  initDb(path)
+  await every({
+    seconds: REGISTRY_INTERVAL,
+    signal,
+    round: () => runRound({ path, now: new Date(), get, signal }),
+  })
 }

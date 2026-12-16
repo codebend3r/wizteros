@@ -219,6 +219,30 @@ test('Fleet closes the full-screen chart from its close button', async () => {
   expect(document.body.style.overflow).toBe('')
 })
 
+test('Fleet switches metrics from the tabs while full screen', async () => {
+  stubFleetFetch({
+    fleet: { collected_at: '2026-08-15T00:00:00+00:00', stale: false, hosts: [host] },
+    incidents: { open: [], recent: [] },
+  })
+  renderFleet()
+  await screen.findByText(/No CPU readings/)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand chart to full screen' }))
+  const dialog = screen.getByRole('dialog', { name: 'CPU, all hosts' })
+  const strip = within(dialog).getByRole('tablist', { name: 'Fleet charts, full screen' })
+  expect(within(strip).getAllByRole('tab')).toHaveLength(5)
+  // already expanded, so there is nothing to expand from here
+  expect(within(dialog).queryByRole('button', { name: 'Expand chart to full screen' })).toBeNull()
+
+  fireEvent.click(within(strip).getByRole('tab', { name: 'Memory' }))
+
+  expect(screen.getByRole('dialog', { name: 'Memory, all hosts' })).toBeInTheDocument()
+  expect(within(strip).getByRole('tab', { name: 'Memory' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+})
+
 test('Fleet draws each host volume as a bar, with its used share in words', async () => {
   stubFleetFetch({
     fleet: {

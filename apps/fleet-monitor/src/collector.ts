@@ -20,7 +20,7 @@ import * as script from '@/probes/script.js'
 import * as system from '@/probes/system.js'
 import type { Sample } from '@/probes/types.js'
 import { initDb } from '@/schema.js'
-import { type LatestImage, latestImageId, noRegistry, registryCache } from '@/registry.js'
+import { runForever as runRegistryForever } from '@/registry.js'
 import * as store from '@/store.js'
 import { every, logRaised } from '@/tasks.js'
 import * as http from '@/transport/http.js'
@@ -37,7 +37,7 @@ export type RunSsh = typeof ssh.run
 /** One GET on the wire, for the same reason on the docker endpoint. */
 export type Send = http.Send
 
-/** One of the two loops `runAll` runs side by side. */
+/** One of the loops `runAll` runs side by side. */
 export type Loop = (options: Readonly<{ path: string; signal: AbortSignal }>) => Promise<void>
 
 // section name -> parser. Missing sections are skipped, never defaulted.
@@ -244,23 +244,6 @@ const containerCheck = ({
 }
 
 /**
- * Whether a container runs the newest image its reference points at: its
- * image id against the one the registry gives for that reference now. Null
- * until the registry has answered, or when it cannot (a local build, an image
- * id, a registry that refused).
- */
-const upToDate = ({
-  state,
-  latest,
-}: {
-  state: docker.ContainerState
-  latest: LatestImage
-}): boolean | null => {
-  const newest = state.image_id === '' ? null : latest(state.image)
-  return typeof newest === 'string' ? newest === state.image_id : null
-}
-
-/**
  * Record the docker endpoint's failure and nothing else.
  *
  * This is the whole not-collected contract in one place. The endpoint was
@@ -310,14 +293,12 @@ export const collectContainers = async ({
   path,
   timeout = 8.0,
   send = http.send,
-  latest = noRegistry,
 }: {
   host: Host
   at: Date
   path: string
   timeout?: number
   send?: Send
-  latest?: LatestImage
 }): Promise<readonly incidents.CheckResult[]> => {
   if (!host.docker_url) {
     return []
@@ -351,16 +332,7 @@ export const collectContainers = async ({
         at,
         samples: docker.toSamples(states),
       })
-      containerVersions.writeVersions({
-        connection,
-        target: `host:${host.name}`,
-        at,
-        releases: states.map((state) => ({
-          name: state.name,
-          version: state.version,
-          up_to_date: upToDate({ state, latest }),
-        })),
-      })
+      containerVersions.writeVersions({ connection, target: `host:${host.name}`, at, states })
       checks.forEach((check) => incidents.record({ connection, result: check, at }))
       // the container set is discovered, not declared: adding jellyfin to
       // meleys needs no config change here, and removing an app must not
@@ -388,18 +360,16 @@ export const tick = async ({
   path,
   run = ssh.run,
   send = http.send,
-  latest = noRegistry,
 }: {
   at: Date
   path: string
   run?: RunSsh
   send?: Send
-  latest?: LatestImage
 }): Promise<readonly incidents.CheckResult[]> => {
   const hostJobs = fleetHosts().map((host) => collectHost({ host, at, path, run }))
   const dockerJobs = fleetHosts()
     .filter((host) => !!host.docker_url)
-    .map((host) => collectContainers({ host, at, path, send, latest }))
+    .map((host) => collectContainers({ host, at, path, send }))
   const outcomes = await Promise.allSettled([...hostJobs, ...dockerJobs])
   const completed = logRaised({ label: 'tick', outcomes })
 
@@ -458,7 +428,6 @@ const round = async ({
   run,
   send,
   prune,
-  latest,
 }: {
   index: number
   path: string
@@ -466,10 +435,9 @@ const round = async ({
   run: RunSsh
   send: Send
   prune: Prune
-  latest: LatestImage
 }): Promise<void> => {
   const now = new Date()
-  await unlessAborted({ work: tick({ at: now, path, run, send, latest }), signal })
+  await unlessAborted({ work: tick({ at: now, path, run, send }), signal })
   if (!isSlowRound(index)) {
     return
   }
@@ -510,33 +478,38 @@ export const runForever = async ({
   prune?: Prune
 }): Promise<void> => {
   initDb(path)
-  const latest = registryCache({ lookup: (ref) => latestImageId({ ref, get: send, signal }) })
   await every({
     seconds: VITALS_INTERVAL,
     signal,
-    round: (index) => round({ index, path, signal, run, send, prune, latest }),
+    round: (index) => round({ index, path, signal, run, send, prune }),
   })
 }
 
 /**
- * Both loops in one process: the vitals every 30 seconds, the play history
- * on its own clock. They share the file and nothing else, and SQLite's write
- * lock plus the session's busy timeout is what keeps a thousand-row inventory
- * page from failing a vitals tick outright.
+ * Every loop in one process: the vitals every 30 seconds, and the play history
+ * and the registry each on their own clock. They share the file and nothing
+ * else, and SQLite's write lock plus the session's busy timeout is what keeps a
+ * thousand-row inventory page from failing a vitals tick outright.
  *
- * Either loop failing rejects at once, as the Python gather raised; `signal`
- * stops both. `vitalsLoop` and `plexLoop` are parameters only for a test.
+ * Any loop failing rejects at once, as the Python gather raised; `signal`
+ * stops them all. The loops are parameters only for a test.
  */
 export const runAll = async ({
   path,
   signal = new AbortController().signal,
   vitalsLoop = runForever,
   plexLoop = runPlexForever,
+  registryLoop = runRegistryForever,
 }: {
   path: string
   signal?: AbortSignal
   vitalsLoop?: Loop
   plexLoop?: Loop
+  registryLoop?: Loop
 }): Promise<void> => {
-  await Promise.all([vitalsLoop({ path, signal }), plexLoop({ path, signal })])
+  await Promise.all([
+    vitalsLoop({ path, signal }),
+    plexLoop({ path, signal }),
+    registryLoop({ path, signal }),
+  ])
 }

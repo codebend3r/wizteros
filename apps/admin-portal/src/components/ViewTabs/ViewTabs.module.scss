@@ -1,6 +1,10 @@
+// The strip, then the panel in whatever height is left. On a page that height
+// is the panel's own; in a container of fixed height, such as the full-screen
+// view, the panel stretches into it and the strip keeps its size.
 .tabs {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: var(--space-3);
 }
 
@@ -98,6 +102,7 @@
 .panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 
   // The panel takes a tab stop, so it needs a visible focus ring of its own;
   // without one the focus simply vanishes when it lands here.
