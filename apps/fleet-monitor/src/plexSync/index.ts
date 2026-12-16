@@ -29,6 +29,8 @@ import {
   plexLookbackDays,
   plexToken,
 } from '@/config.js'
+import { session } from '@/db.js'
+import * as incidents from '@/incidents.js'
 import { plexClient, type Transport, transport } from '@/plexSync/client.js'
 import { enrichItems, syncHistory } from '@/plexSync/history.js'
 import { syncLibrary } from '@/plexSync/inventory.js'
@@ -141,8 +143,22 @@ export const runRound = async ({
 }): Promise<Readonly<Record<string, HostOutcome>>> => {
   const token = plexToken()
   const lookback = plexLookbackDays()
+  const servers = plexHosts(hosts)
+  /* A host that stops running Plex is never checked again, so an incident it
+     had open would stay open forever. Close it here, as a removed container's is. */
+  session({
+    path,
+    work: (connection) => {
+      incidents.retireAbsent({
+        connection,
+        prefix: 'plex:',
+        seen: servers.map((server) => server.name),
+        at: now,
+      })
+    },
+  })
   const outcomes = await Promise.allSettled(
-    plexHosts(hosts).map(
+    servers.map(
       async (host) =>
         [
           host.name,

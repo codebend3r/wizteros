@@ -801,6 +801,42 @@ describe('plexSync', () => {
     ])
   })
 
+  it('closes the open incident of a host that no longer runs Plex', async () => {
+    const path = initialisedPath()
+    const fake = fakePlex({ sections: SECTIONS })
+    vi.stubEnv('FM_PLEX_TOKEN', 'tok')
+    const failure = incidents.checkResult({ target: 'plex:ghost', ok: false, reason: 'refused' })
+    session({
+      path,
+      work: (connection) => {
+        incidents.record({ connection, result: failure, at: T0 })
+        incidents.record({
+          connection,
+          result: failure,
+          at: addSeconds({ at: T0, seconds: PLEX_HISTORY_INTERVAL }),
+        })
+      },
+    })
+    const openTargets = (): ReadonlySet<string> =>
+      session({
+        path,
+        mode: 'read',
+        work: (connection) =>
+          new Set(incidents.openIncidents(connection).map((incident) => incident.target)),
+      })
+    expect(openTargets()).toEqual(new Set(['plex:ghost']))
+
+    await plexSync.runRound({
+      path,
+      now: addSeconds({ at: T0, seconds: 2 * PLEX_HISTORY_INTERVAL }),
+      inventoryDue: new Set(),
+      hosts: [HOST, NO_PLEX],
+      via: fake.via,
+    })
+
+    expect(openTargets()).toEqual(new Set())
+  })
+
   it('inventories every host on runOnce and creates what it writes', async () => {
     const fake = fakePlex({ sections: SECTIONS })
     vi.stubEnv('FM_PLEX_TOKEN', 'tok')

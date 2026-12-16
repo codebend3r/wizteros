@@ -105,8 +105,10 @@ export const host = ({
 // against the docker: target only; the containers behind it are never
 // observed, so no container result is recorded either way. See collector.
 //
-// plex_url: Plex Media Server runs natively on all five Synology boxes
-// (measured 2026-09-18, all on 1.43.4). vermithor and vhagar require secure
+// plex_url: Plex Media Server runs natively on four of the Synology boxes
+// (measured 2026-09-18, all on 1.43.4). caraxes ran it too until it was
+// uninstalled; checked 2026-12-15, no package and :32400 refuses, so it has no
+// plex_url and its play history stops there. vermithor and vhagar require secure
 // connections and close a plain-http socket without a response, so they are
 // addressed over https; the certificate they present is Plex's *.plex.direct wildcard, which cannot
 // verify against a LAN ip, so plex sync connects to an https url with
@@ -157,7 +159,7 @@ const FLEET: readonly Readonly<{
 }>[] = [
   { name: 'meleys', has_gpu: false, docker: true, plex: 'http', console: 'dsm' },
   { name: 'vermithor', has_gpu: true, docker: true, plex: 'https', console: 'dsm' },
-  { name: 'caraxes', has_gpu: false, docker: false, plex: 'http', console: 'dsm' },
+  { name: 'caraxes', has_gpu: false, docker: false, plex: null, console: 'dsm' },
   { name: 'syrax', has_gpu: false, docker: false, plex: 'http', console: 'dsm' },
   { name: 'vhagar', has_gpu: true, docker: true, plex: 'https', console: 'dsm' },
   { name: 'balerion', has_gpu: true, docker: false, plex: null, console: 'ugos' },
