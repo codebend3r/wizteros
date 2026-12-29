@@ -11,9 +11,13 @@ Moves the media-stack containers on the two Synology docker hosts to their lates
 images: pull, recreate **only what actually changed**, prove each service answers
 again, and roll a service back to its previous image if it does not.
 
-Everything in these stacks tracks a floating tag (`:latest`, or `:hardcover` for
-bookshelf), so "update" means _repull the tag and recreate the container_. There is
-no version to bump anywhere in this repo.
+**Sonarr, Radarr and Lidarr always run the latest beta**, on every host: LinuxServer's
+`:develop` tag, listed in the script's `BETA_SERVICES`. A run moves any of them still on
+another tag over to it, so never "fix" one back to `:latest`.
+
+Everything else tracks its own floating tag (`:latest`, or `:hardcover` for bookshelf),
+so "update" means _repull the tag and recreate the container_. There is no version to
+bump anywhere in this repo.
 
 **Scope: the media stack only.** `stripe-bridge` is built from this repo rather than
 pulled, and belongs to the `deploy-nas` skill. `wizarr` and `tautulli` hold live state
@@ -75,22 +79,27 @@ you to update it.
    password.
 2. **Discovers the stack** from `com.docker.compose.*` labels: service names, project
    directory, published ports. Filters out the stateful and non-pulled services.
+   Rewrites the compose file, after backing it up beside itself, when a beta service names
+   another tag; `--check` only reports it.
 3. **Records a rollback point** — the image ID each container is currently running.
 4. **Pulls** the tags for the selected services, and **aborts the whole run if the pull
    fails** — see Hard-Won Details, a swallowed pull failure is indistinguishable from an
    up-to-date stack.
 5. **Compares** each tag's image ID before and after. Exits early when nothing moved,
    which is the common case on a stack updated last week.
-6. **Recreates only the changed services** — `compose up -d <changed>`. Untouched
+6. **Copies the database aside** for each changed beta service: stops it, then copies its
+   `.db` and `config.xml` to `<project>/backups-pre-update/<service>`, replacing the copy
+   from the run before. A failed copy aborts before anything is recreated.
+7. **Recreates only the changed services** — `compose up -d <changed>`. Untouched
    services keep their uptime.
-7. **Verifies** each recreated service: container `running`, then its published port
+8. **Verifies** each recreated service: container `running`, then its published port
    answers over HTTP within the timeout.
-8. **Rolls back** just the services that failed, by re-tagging the previous image ID and
+9. **Rolls back** just the services that failed, by re-tagging the previous image ID and
    forcing a recreate. Healthy services are left on the new image.
-9. **Cleans up** once every recreated service on the host answered (or nothing needed
-   recreating): stopped media-stack containers compose will never start again, and every
-   untagged image no container uses. Skipped on a host where anything failed.
-10. **Reports** the version each app logged on boot, and the space the cleanup reclaimed.
+10. **Cleans up** once every recreated service on the host answered (or nothing needed
+    recreating): stopped media-stack containers compose will never start again, and every
+    untagged image no container uses. Skipped on a host where anything failed.
+11. **Reports** the version each app logged on boot, and the space the cleanup reclaimed.
 
 ## Stateful Services
 
@@ -151,8 +160,10 @@ meleys their project directory would otherwise clobber the media project's.
 - **Rollback is best-effort for an app that already migrated its DB.** Sonarr and Radarr
   run schema migrations on first boot of a new major; re-tagging the old image gets the
   old binary back, but it may refuse a migrated `*.db`. If a rollback container also
-  fails to start, restore that service's `config/` from a snapshot — the image alone is
-  not enough.
+  fails to start, stop it and put back the database from
+  `<project>/backups-pre-update/<service>`; the image alone is not enough.
+- **Leaving the beta channel needs the old database too.** Switching a tag back to
+  `:latest` hands an older app a newer schema, so restore a copy taken before the move.
 - **Superseded images are the rollback path only until the health check passes.** The
   cleanup therefore runs after verification, and never on a host where a service failed,
   so a bad update keeps its old image for the rollback and for inspection.

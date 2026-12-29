@@ -2,6 +2,7 @@
 # Update the *arr media stack containers on the Synology docker hosts to their
 # latest images: pull, recreate only what actually changed, prove each service
 # answers again, and roll a service back to its previous image if it does not.
+# Sonarr, Radarr and Lidarr follow the beta channel (BETA_SERVICES below).
 #
 # Deliberately excluded from the default service set (live state, or not ours):
 #   wizarr        - live member DB + healed library-name cache; snapshot first
@@ -32,6 +33,13 @@ STATEFUL="wizarr tautulli"
 # and Vhagar) is a separate app; arr-runner (Vermithor) is a GitHub Actions runner.
 # Any one left in trips the one-project check.
 OTHER_PROJECTS="stripe-bridge raven arr-runner"
+# Services that follow the beta channel, whose LinuxServer tag is `develop`. A
+# compose file still naming another tag for one of these is moved over on the next
+# run. Their database is copied aside before each recreate, because a beta can
+# migrate it to a schema the previous image refuses to open.
+BETA_SERVICES="sonarr radarr lidarr"
+BETA_TAG="develop"
+SNAPSHOT_DIR="backups-pre-update"
 
 # A service is "up" if it answers at all — some *arr UIs 200, some redirect to a
 # login, some 401. Only a connection failure or a 5xx means broken.
@@ -154,6 +162,62 @@ EXIT_CODE=0
 note() { SUMMARY="${SUMMARY}$*
 "; }
 
+# ─── beta channel ─────────────────────────────────────────────────────────────
+# Prints the image the compose file names for each given service, one per line in
+# the order given, NONE for a service without one. Read from the normalised config
+# rather than the containers: a container keeps the tag it was created from, which
+# is the old one right after a channel move.
+compose_images() {
+  host="$1"; workdir="$2"; shift 2
+  run_remote "$host" "cd '$workdir' && $DOCKER compose config | awk -v wanted='$*' '
+    /^[^ ]/ { section = \$1 }
+    section != \"services:\" { next }
+    /^  [^ ]/ { svc = \$1; sub(/:\$/, \"\", svc) }
+    /^    image:/ { image[svc] = \$2 }
+    END {
+      n = split(wanted, names, \" \")
+      for (i = 1; i <= n; i++) print (names[i] in image ? image[names[i]] : \"NONE\")
+    }'"
+}
+
+# Points the given beta services at the beta tag in the compose file, after
+# copying the file to $backup. A LinuxServer image is named after its service, so
+# one expression covers them all. Puts the file back if compose does not then
+# agree that every one of them moved.
+move_to_beta() {
+  host="$1"; workdir="$2"; file="$3"; backup="$4"; shift 4
+  if run_remote "$host" "cp -p '$file' '$backup' && sed -E 's#^( *image: *[^ ]*/($(printf '%s' "$*" | tr ' ' '|'))):[^ ]+#\\1:$BETA_TAG#' '$backup' > '$file'" \
+    && moved="$(compose_images "$host" "$workdir" "$@")" \
+    && ! grep -qv ":$BETA_TAG\$" <<<"$moved"; then
+    return 0
+  fi
+  restore_compose "$host" "$file" "$backup"
+  return 1
+}
+
+restore_compose() { run_remote "$1" "cp -p '$3' '$2'"; }
+
+# Stops each given service and copies its database and config.xml to
+# <project>/backups-pre-update/<service>, replacing the copy from the run before.
+# Leaves them stopped for the recreate; if any copy fails, starts them all again.
+copy_databases() {
+  host="$1"; workdir="$2"; shift 2
+  run_remote "$host" "
+    cd '$workdir' || exit 1
+    copy_one() {
+      cfg=\$($DOCKER inspect -f '{{range .Mounts}}{{if eq .Destination \"/config\"}}{{.Source}}{{end}}{{end}}' \$($DOCKER compose ps -aq \$1))
+      dest=$SNAPSHOT_DIR/\$1
+      [ -f \"\$cfg/\$1.db\" ] || { echo \"no \$1.db in \$cfg\"; return 1; }
+      rm -rf \$dest.new && mkdir -p \$dest.new || return 1
+      $DOCKER compose stop -t 60 \$1 >/dev/null 2>&1 || return 1
+      cp -p \"\$cfg/config.xml\" \"\$cfg/\$1.db\"* \$dest.new/ || return 1
+      rm -rf \$dest && mv \$dest.new \$dest && echo \"\$1: \$(du -sh \$dest | cut -f1) copied to $workdir/\$dest\"
+    }
+    for svc in $*; do
+      copy_one \$svc || { $DOCKER compose start $*; exit 1; }
+    done"
+}
+
 # ─── cleanup ──────────────────────────────────────────────────────────────────
 # What can never run again, and nothing else. Untagged images no container uses:
 # a re-pull leaves the superseded :latest untagged, and nothing can start it by
@@ -213,10 +277,10 @@ update_host() {
   # no compose labels then yields svc="<image name>", which compose rejects with
   # "no such service" and the whole pull aborts having fetched nothing. The label
   # filter drops those containers at the source; '|' keeps the rest aligned anyway.
-  inventory="$(docker_on "$host" "ps -a --filter 'label=com.docker.compose.service' --format '{{.Names}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.project.working_dir\"}}|{{.Image}}|{{.Ports}}'")"
+  inventory="$(docker_on "$host" "ps -a --filter 'label=com.docker.compose.service' --format '{{.Names}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.project\"}}|{{.Label \"com.docker.compose.project.working_dir\"}}|{{.Label \"com.docker.compose.project.config_files\"}}|{{.Ports}}'")"
 
-  names=(); services=(); images=(); ports=(); workdir=""; media_project=""; host_failed=0
-  while IFS='|' read -r name svc project dir image portspec; do
+  names=(); services=(); ports=(); workdir=""; compose_file=""; media_project=""; host_failed=0
+  while IFS='|' read -r name svc project dir file portspec; do
     [ -n "${svc:-}" ] && [ -n "${dir:-}" ] || continue
     if in_list "${project:-}" $OTHER_PROJECTS; then
       say "  · skipping $svc (in the $project project, not the media stack)"
@@ -234,11 +298,11 @@ update_host() {
       die "$host: selected services span two compose projects ($workdir and $dir). Narrow with --services, or add the other project to OTHER_PROJECTS."
     fi
     workdir="$dir"
+    compose_file="$file"
     media_project="$project"
     port="$(printf '%s' "${portspec:-}" | sed -n 's/.*0\.0\.0\.0:\([0-9]*\)->.*/\1/p' | head -1)"
     names[${#names[@]}]="$name"
     services[${#services[@]}]="$svc"
-    images[${#images[@]}]="$image"
     ports[${#ports[@]}]="${port:-}"
   done <<<"$inventory"
 
@@ -250,13 +314,29 @@ update_host() {
   say "  · project dir: $workdir"
   say "  · services: ${services[*]}"
 
-  # docker ps's Image column degrades to a bare image ID once a newer pull has
-  # moved the tag (exactly the state a prior --check leaves behind), which made
-  # the change detection compare the old image against itself. Config.Image
-  # keeps the tag reference the container was created with, so use that.
-  refs="$(run_remote "$host" "for c in ${names[*]}; do $DOCKER inspect -f '{{.Config.Image}}' \$c 2>/dev/null || echo NONE; done")"
-  images=()
-  while IFS= read -r ref; do images[${#images[@]}]="$ref"; done <<<"$refs"
+  # ─── which image each service should run ────────────────────────────────────
+  images=(); off_beta=""; compose_backup=""
+  refs="$(compose_images "$host" "$workdir" "${services[@]}")"
+  while IFS= read -r ref; do
+    s="${services[${#images[@]}]}"
+    [ "$ref" != "NONE" ] || die "$host: $s has no image in $compose_file"
+    if in_list "$s" $BETA_SERVICES && [ "${ref##*:}" != "$BETA_TAG" ]; then
+      off_beta="$off_beta $s"
+      [ "$CHECK_ONLY" = 1 ] || ref="${ref%:*}:$BETA_TAG"
+    fi
+    images[${#images[@]}]="$ref"
+  done <<<"$refs"
+
+  if [ -n "$off_beta" ] && [ "$CHECK_ONLY" = 1 ]; then
+    say "  · not on the beta channel yet, a real run moves them to :$BETA_TAG:$off_beta"
+    note "$host: not on the beta channel yet:$off_beta"
+  elif [ -n "$off_beta" ]; then
+    compose_backup="$compose_file.bak-$(date +%Y%m%d-%H%M%S)"
+    move_to_beta "$host" "$workdir" "$compose_file" "$compose_backup" $off_beta \
+      || die "$host: could not move$off_beta to :$BETA_TAG in $compose_file. Nothing was pulled or recreated; the original is $compose_backup"
+    say "  · moved to :$BETA_TAG:$off_beta (previous compose file: $compose_backup)"
+    note "$host: moved to the beta channel:$off_beta"
+  fi
 
   # ─── record the rollback point ──────────────────────────────────────────────
   # One line per container, NONE on failure, so the output stays index-aligned
@@ -272,6 +352,7 @@ update_host() {
   # a silent failure gets reported as "already current" and nothing ever updates.
   if ! pull_log="$(run_remote "$host" "cd '$workdir' && $DOCKER compose pull ${services[*]}" 2>&1)"; then
     printf '%s\n' "$pull_log" | sed 's/^/  /'
+    [ -z "$compose_backup" ] || restore_compose "$host" "$compose_file" "$compose_backup"
     die "$host: compose pull failed, so nothing was fetched. Do NOT read the comparison below as 'up to date' — fix the above and rerun."
   fi
   printf '%s\n' "$pull_log" | grep -Ei 'pulled|error|denied|not found' | sed 's/^/  /' || true
@@ -318,6 +399,17 @@ update_host() {
   fi
 
   # ─── recreate ───────────────────────────────────────────────────────────────
+  beta_changed=""
+  for s in $changed; do
+    if in_list "$s" $BETA_SERVICES; then beta_changed="$beta_changed $s"; fi
+  done
+  if [ -n "$beta_changed" ]; then
+    step "Copying databases aside:$beta_changed"
+    copy_databases "$host" "$workdir" $beta_changed 2>&1 | sed 's/^/  · /' \
+      || die "$host: a database could not be copied, so nothing was recreated and the apps were started again."
+    note "$host: pre-update databases in $workdir/$SNAPSHOT_DIR:$beta_changed"
+  fi
+
   step "Recreating: $changed"
   run_remote "$host" "cd '$workdir' && $DOCKER compose up -d $changed" 2>&1 | sed 's/^/  /' \
     || die "$host: compose up failed. Containers may be partly recreated — inspect before rerunning."
