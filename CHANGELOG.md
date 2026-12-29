@@ -12,6 +12,23 @@ the version recorded in the tree at that commit. That was not always true; the
 history was rewritten on 2026-08-08 to make it so. See
 [The 2026-08-08 history rewrite](#the-2026-08-08-history-rewrite).
 
+## v0.5.4 (2026-12-29)
+
+- Show each container's version on the Fleet page with a mark for current or
+  update available, checked against ghcr.io and Docker Hub every 5 minutes
+- Give every fleet card a status pill, adding `Needs attention` for hosts in
+  a warning state
+- Let the Fleet page span the full window, and keep the metric tabs in the
+  full-screen chart
+- Probe Balerion's GPU, and drop Plex from Caraxes, closing its open
+  `plex:` incident
+- Retry sign-in through short Supabase outages with a plain error message,
+  and keep the Supabase project awake with a scheduled workflow
+- `arr-stack-update` skips the `arr-runner` project and removes unused images
+  and stale containers once a host verifies healthy
+- Deploy note: fleet-monitor changed. Run `deploy-nas` so the NAS matches
+  this tag
+
 ## v0.5.3 (2026-11-26)
 
 - Add Balerion to the fleet as a sixth monitored host, with its own series
