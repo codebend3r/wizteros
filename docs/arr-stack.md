@@ -7,6 +7,7 @@ Vermithor's SABnzbd Complete folder is cleared nightly by the `sab-complete-clea
 
 This stack is **not built from this repo**. Every service tracks a floating upstream tag,
 so there is no version to bump here and nothing in `CHANGELOG.md` moves when it updates.
+Sonarr, Radarr and Lidarr follow the beta channel (`:develop`); the update script keeps them on it.
 The repo owns only `stripe-bridge`; see [`nas-deployment.md`](./nas-deployment.md).
 
 ## Where things run
@@ -26,8 +27,8 @@ touched by an *arr update.
 
 | Service    | Image                                | Host port    | Config volume              |
 | ---------- | ------------------------------------ | ------------ | -------------------------- |
-| `sonarr`   | `lscr.io/linuxserver/sonarr:latest`  | 27021 → 8989 | `westeroz/Sonarr/config`   |
-| `radarr`   | `lscr.io/linuxserver/radarr:latest`  | 7878         | `westeroz/Radarr/config`   |
+| `sonarr`   | `lscr.io/linuxserver/sonarr:develop` | 27021 → 8989 | `westeroz/Sonarr/config`   |
+| `radarr`   | `lscr.io/linuxserver/radarr:develop` | 7878         | `westeroz/Radarr/config`   |
 | `sabnzbd`  | `lscr.io/linuxserver/sabnzbd:latest` | 27020 → 8080 | `westeroz/SABnzbd/config`  |
 | `wizarr`   | `ghcr.io/wizarrrr/wizarr:latest`     | 5690         | `westeroz/wizarr-data`     |
 | `tautulli` | `ghcr.io/tautulli/tautulli:latest`   | 8181         | `westeroz/tautulli-config` |
@@ -36,9 +37,9 @@ touched by an *arr update.
 
 | Service          | Image                                       | Host port    | Config volume                 |
 | ---------------- | ------------------------------------------- | ------------ | ----------------------------- |
-| `sonarr`         | `lscr.io/linuxserver/sonarr:latest`         | 27021 → 8989 | `essoz/Sonarr/config`         |
-| `radarr`         | `lscr.io/linuxserver/radarr:latest`         | 7878         | `essoz/Radarr/config`         |
-| `lidarr`         | `lscr.io/linuxserver/lidarr:latest`         | 8686         | `essoz/Lidarr/config`         |
+| `sonarr`         | `lscr.io/linuxserver/sonarr:develop`        | 27021 → 8989 | `essoz/Sonarr/config`         |
+| `radarr`         | `lscr.io/linuxserver/radarr:develop`        | 7878         | `essoz/Radarr/config`         |
+| `lidarr`         | `lscr.io/linuxserver/lidarr:develop`        | 8686         | `essoz/Lidarr/config`         |
 | `prowlarr`       | `lscr.io/linuxserver/prowlarr:latest`       | 9696         | `essoz/Prowlarr/config`       |
 | `sabnzbd`        | `lscr.io/linuxserver/sabnzbd:latest`        | 27020 → 8080 | `essoz/SABnzbd/config`        |
 | `seerr`          | `ghcr.io/seerr-team/seerr:latest`           | 5055         | `essoz/Overseerr/config`      |
@@ -106,14 +107,15 @@ Superseded images stay on disk until something prunes them, and that is the roll
 path:
 
 ```bash
-sudo -n /usr/local/bin/docker tag <old-image-id> lscr.io/linuxserver/sonarr:latest
+sudo -n /usr/local/bin/docker tag <old-image-id> lscr.io/linuxserver/sonarr:develop
 sudo -n /usr/local/bin/docker compose up -d --force-recreate sonarr
 ```
 
 **The image alone may not be enough.** Sonarr and Radarr migrate their SQLite schema on
 first boot of a new major version, and the older binary can refuse a migrated `*.db`. If
-a rolled-back container still fails to start, restore that service's `config/` directory
-from a snapshot as well. Take one before a major bump if the service matters that day.
+a rolled-back container still fails to start, stop it and put back its database from
+`<project>/backups-pre-update/<service>`, which the script writes for Sonarr, Radarr and
+Lidarr before each update. It keeps only the copy from the latest one.
 
 Reclaim the old layers with `--prune` on the script, or `docker image prune -f` — but
 only once the update is confirmed good.
